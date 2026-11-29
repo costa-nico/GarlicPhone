@@ -131,9 +131,10 @@
         </div>
 
         <div class="user-profile-bar" title="프로필 설정 및 실시간 접속자 수">
-          <div class="user-count-badge" title="현재 방 접속자 수">
-            <span class="pulse-dot"></span>
+          <div class="user-count-badge" id="connection-badge" title="서버 연결 상태 및 접속자 수">
+            <span class="pulse-dot" id="connection-dot"></span>
             <span id="online-user-count">1</span>명 접속 중
+            <span id="connection-status" class="connection-status">연결 중…</span>
           </div>
           <input type="color" id="user-color-picker" class="user-color-picker" value="#FF3B30" title="네임태그 색상 선택">
           <input type="text" id="user-name-input" class="user-name-input" value="익명" placeholder="닉네임" maxlength="12"

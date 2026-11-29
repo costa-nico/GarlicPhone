@@ -3,6 +3,9 @@
   --toolbar-bg: #f4f4f9;
   --canvas-bg: #ffffff;
   --accent-color: #007AFF;
+  --border-color: #d0d0d5;
+  --button-bg: #f4f4f9;
+  --button-hover-bg: #e8e8ed;
   --border-radius: 12px;
   --shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
@@ -262,6 +265,20 @@ body {
   animation: pulse-animation 1.5s infinite;
 }
 
+.user-count-badge.offline { background-color: #8e8e93; }
+
+.user-count-badge.offline .pulse-dot {
+  background-color: #ff3b30;
+  box-shadow: none;
+  animation: none;
+}
+
+.connection-status {
+  font-size: 0.72cqw;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
 @keyframes pulse-animation {
   0% {
     box-shadow: 0 0 0 0 rgba(52, 199, 89, 0.6);
@@ -319,26 +336,15 @@ body {
   height: 1.2cqw;
 }
 
-.current-color-display {
-  grid-column: span 4;
-  width: 100%;
-  height: 2.0cqw;
-  border: 0.15cqw solid #ccc;
-  border-radius: 0.4cqw;
-  padding: 0;
-  cursor: pointer;
-  background-color: transparent;
-  outline: none;
-}
 /* Specifically target the inner color block across browsers */
-.current-color-display::-webkit-color-swatch-wrapper {
+.current-color-display-wide::-webkit-color-swatch-wrapper {
   padding: 0;
 }
-.current-color-display::-webkit-color-swatch {
+.current-color-display-wide::-webkit-color-swatch {
   border: none;
   border-radius: 0.3cqw;
 }
-.current-color-display::-moz-color-swatch {
+.current-color-display-wide::-moz-color-swatch {
   border: none;
   border-radius: 0.3cqw;
 }

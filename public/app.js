@@ -32,6 +32,29 @@ document.addEventListener('DOMContentLoaded', () => {
     userId = Math.random().toString(36).slice(2, 10);
     localStorage.setItem('garlic_user_id', userId);
   }
+  // Presence is per tab; userId stays stable for stroke ownership
+  const sessionId = Math.random().toString(36).slice(2, 10);
+  const MAX_IMAGE_DATA = 24 * 1024 * 1024;
+
+  function isValidImageData(data) {
+    return typeof data === 'string' && data.startsWith('data:image/png;base64,') && data.length <= MAX_IMAGE_DATA;
+  }
+
+  function makeWhiteTransparent(source, width, height) {
+    const cutout = document.createElement('canvas');
+    cutout.width = width;
+    cutout.height = height;
+    const cutoutCtx = cutout.getContext('2d');
+    cutoutCtx.drawImage(source, 0, 0);
+    const pixels = cutoutCtx.getImageData(0, 0, width, height);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      if (pixels.data[i] === 255 && pixels.data[i + 1] === 255 && pixels.data[i + 2] === 255) {
+        pixels.data[i + 3] = 0;
+      }
+    }
+    cutoutCtx.putImageData(pixels, 0, 0);
+    return cutout;
+  }
   const vibrantColors = ['#FF3B30', '#FF9500', '#FFCC00', '#4CD964', '#5AC8FA', '#007AFF', '#5856D6', '#FF2D55'];
   let userColor = localStorage.getItem('garlic_nametag_color') || vibrantColors[Math.floor(Math.random() * vibrantColors.length)];
   let userName = localStorage.getItem('garlic_user_name') || ("익명" + Math.floor(Math.random() * 90 + 10));
@@ -43,37 +66,101 @@ document.addEventListener('DOMContentLoaded', () => {
   // WebSocket Connection
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${protocol}//${window.location.host}/parties/main/garlic-room`;
-  const ws = new WebSocket(wsUrl);
-  
-  ws.onopen = () => {
-    console.log("Connected to Multiplayer Server");
-  };
+  let ws;
+  let reconnectTimer;
+  let reconnectDelay = 1000;
 
-  ws.onmessage = (event) => {
+  function setConnectionStatus(state) {
+    const badge = document.getElementById('connection-badge');
+    const label = document.getElementById('connection-status');
+    if (!badge || !label) return;
+    badge.classList.toggle('offline', state !== 'online');
+    label.textContent = state === 'online' ? '연결됨' : state === 'connecting' ? '연결 중…' : '서버 오프라인 · 재연결 중';
+  }
+
+  function connect() {
+    ws = new WebSocket(wsUrl);
+    setConnectionStatus('connecting');
+
+    ws.onopen = () => {
+      console.log("Connected to Multiplayer Server");
+      setConnectionStatus('online');
+      reconnectDelay = 1000;
+      broadcast({ type: 'join', id: sessionId, name: userName, color: userColor });
+    };
+
+    ws.onmessage = handleMessage;
+
+    ws.onclose = () => {
+      setConnectionStatus('offline');
+      reconnectTimer = setTimeout(connect, reconnectDelay + Math.random() * 1000);
+      reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+    };
+
+    ws.onerror = () => ws.close();
+  }
+
+  function handleMessage(event) {
     const msg = JSON.parse(event.data);
-    
+
+    if (msg.type === 'reject') {
+      if (msg.strokeId && myStrokes.includes(msg.strokeId)) {
+        myStrokes = myStrokes.filter(id => id !== msg.strokeId);
+        myRedoStack = myRedoStack.filter(item => item.strokeId !== msg.strokeId);
+        checkpointIndex = -1;
+        eventsHistory = eventsHistory.filter(e => e.strokeId !== msg.strokeId);
+        renderHistory();
+      }
+      return;
+    }
+
     if (msg.type === 'sync') {
       checkpointIndex = -1;
       eventsHistory = msg.history || [];
       renderHistory();
+      remoteUsers = { ...(msg.users || {}) };
+      delete remoteUsers[sessionId];
+      remoteCursors = {};
+      Object.entries(msg.users || {}).forEach(([id, user]) => {
+        if (id !== sessionId && user.cursor) {
+          remoteCursors[id] = {
+            id,
+            name: user.name || '상대방',
+            color: user.color || '#FF9500',
+            pos: user.cursor,
+            size: user.size || 8,
+            tool: user.tool || 'pen'
+          };
+        }
+      });
+      updateOnlineUserCount();
+      drawActiveStrokes();
     } else if (msg.type === 'cursor') {
-      if (msg.id !== userId && msg.pos) {
+      if (msg.id !== sessionId && msg.pos) {
         remoteCursors[msg.id] = {
           id: msg.id,
           name: msg.name || '상대방',
           color: msg.color || '#FF9500',
           pos: msg.pos,
           size: msg.size || 8,
-          tool: msg.tool || 'pen',
-          lastSeen: Date.now()
+          tool: msg.tool || 'pen'
         };
+        remoteUsers[msg.id] = { name: msg.name || '상대방', color: msg.color || '#FF9500' };
         drawActiveStrokes();
+      }
+    } else if (msg.type === 'join') {
+      if (msg.id !== sessionId) {
+        remoteUsers[msg.id] = { name: msg.name || '상대방', color: msg.color || '#FF9500' };
+        updateOnlineUserCount();
       }
     } else if (msg.type === 'disconnect') {
       if (remoteCursors[msg.id]) {
         delete remoteCursors[msg.id];
-        updateOnlineUserCount();
         drawActiveStrokes();
+      }
+      if (remoteUsers[msg.id]) {
+        delete remoteUsers[msg.id];
+        updateOnlineUserCount();
       }
     } else if (msg.type === 'undo') {
       checkpointIndex = -1;
@@ -89,19 +176,28 @@ document.addEventListener('DOMContentLoaded', () => {
       checkpointIndex = -1;
       eventsHistory = [];
       eventsHistory.push(msg);
+      myStrokes = [];
+      myRedoStack = [];
       processEvent(msg);
     } else {
       // Regular drawing event
       eventsHistory.push(msg);
       processEvent(msg);
     }
-  };
+  }
 
   function broadcast(msg) {
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
     }
   }
+
+  connect();
+
+  // Render free instances sleep after 15 minutes idle; 5-minute pings stay under that
+  setInterval(() => {
+    fetch('/health', { cache: 'no-store' }).catch(() => {});
+  }, 300000);
 
   // --- Rendering Engine ---
   
@@ -172,22 +268,16 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
           targetCtx.drawImage(item._img, dstX, dstY);
         } catch(err) {}
-      } else if (item.dataUrl) {
+      } else if (isValidImageData(item.dataUrl)) {
         const img = new Image();
         img.onload = () => {
-          item._img = img;
+          item._img = makeWhiteTransparent(img, img.naturalWidth, img.naturalHeight);
           try {
-            targetCtx.drawImage(img, dstX, dstY);
+            targetCtx.drawImage(item._img, dstX, dstY);
             drawActiveStrokes();
           } catch(err) {}
         };
         img.src = item.dataUrl;
-        if (img.complete) {
-          item._img = img;
-          try {
-            targetCtx.drawImage(img, dstX, dstY);
-          } catch(err) {}
-        }
       }
     }
   }
@@ -278,19 +368,12 @@ document.addEventListener('DOMContentLoaded', () => {
     renderRemoteCursors();
   }
 
-  let remoteCursors = {}; // userId -> { id, name, color, pos, size, tool, lastSeen }
+  let remoteCursors = {}; // sessionId -> last known cursor state; cleared on disconnect only
+  let remoteUsers = {}; // sessionId -> { name, color } — presence independent of pointer movement
 
   function renderRemoteCursors() {
-    const now = Date.now();
-    updateOnlineUserCount();
     Object.keys(remoteCursors).forEach(id => {
       const cur = remoteCursors[id];
-      if (now - cur.lastSeen > 3000) {
-        delete remoteCursors[id];
-        updateOnlineUserCount();
-        return;
-      }
-
       if (!cur.pos) return;
       const { x, y } = cur.pos;
       const radius = Math.max(5, (cur.size || 8) / 2);
@@ -502,6 +585,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function emitAndProcess(msg) {
+    myRedoStack = []; // Clear redo stack only on a committed action
     eventsHistory.push(msg);
     processEvent(msg);
     broadcast(msg);
@@ -806,12 +890,11 @@ document.addEventListener('DOMContentLoaded', () => {
   function startDrawing(e) {
     const isStylusBarrel = checkStylusBarrelButton(e);
     if (!isStylusBarrel && e.button !== 0 && e.button !== undefined) return;
-    
+    if (isDrawing) return;
+
     isDrawing = true;
     startPos = getCoordinates(e);
     currentStrokeId = Math.random().toString(36).slice(2);
-    
-    myRedoStack = []; // Clear redo stack on new action
     
     if (currentTool === 'lasso') {
       if (lassoState === 'selected' && isPointInsideLasso(startPos)) {
@@ -869,14 +952,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let lastCursorSend = 0;
   function draw(e) {
-    // Broadcast cursor position (Logical coordinates, throttled to 30fps = ~35ms)
+    // Broadcast cursor position (Logical coordinates, throttled to 10fps)
     const pos = getCoordinates(e);
     if (pos.x >= 0 && pos.x <= LOGICAL_WIDTH && pos.y >= 0 && pos.y <= LOGICAL_HEIGHT) {
       const now = Date.now();
-      if (now - lastCursorSend > 35) {
+      if (now - lastCursorSend > 100) {
         broadcast({
           type: 'cursor',
-          id: userId,
+          id: sessionId,
           name: userName,
           color: userColor,
           pos: { x: Math.round(pos.x), y: Math.round(pos.y) },
@@ -981,6 +1064,7 @@ document.addEventListener('DOMContentLoaded', () => {
             cCtx.closePath();
             cCtx.clip();
             cCtx.drawImage(canvas, -minX, -minY);
+            lassoCutoutCanvas = makeWhiteTransparent(lassoCutoutCanvas, width, height);
             
             ctx.save();
             ctx.beginPath();
@@ -1119,8 +1203,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function updateOnlineUserCount() {
     const el = document.getElementById('online-user-count');
     if (!el) return;
-    const remoteCount = Object.keys(remoteCursors).length;
-    el.textContent = remoteCount + 1; // 1 (myself) + active remote users
+    el.textContent = Object.keys(remoteUsers).length + 1; // 1 (myself) + remote users
   }
 
   // --- UI Logic ---
@@ -1240,7 +1323,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const msg = { type: 'clear', userId };
       checkpointIndex = -1;
       emitAndProcess(msg);
-      myRedoStack = []; // Clear redo stack on full clear
+      myStrokes = [];
     }
   });
 
@@ -1451,7 +1534,10 @@ document.addEventListener('DOMContentLoaded', () => {
     el.className = 'danmaku-item';
     
     if (name) {
-      el.innerHTML = `<span style="color:${color || '#FF9500'}">[${escapeHtml(name)}]</span> ${escapeHtml(text)}`;
+      const tag = document.createElement('span');
+      tag.style.color = /^#[0-9a-f]{6}$/i.test(color) ? color : '#FF9500';
+      tag.textContent = `[${name}]`;
+      el.append(tag, ` ${text}`);
     } else {
       el.textContent = text;
     }
@@ -1535,11 +1621,9 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  function escapeHtml(str) {
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
   window.addEventListener('beforeunload', () => {
-    broadcast({ type: 'disconnect', id: userId });
+    clearTimeout(reconnectTimer);
+    ws.onclose = null;
+    broadcast({ type: 'disconnect', id: sessionId });
   });
 });
